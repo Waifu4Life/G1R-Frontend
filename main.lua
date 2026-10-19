@@ -9,6 +9,74 @@
 --   Drop a picture on a game to use it as its art, or a mod .zip on the
 --   window to install it.
 
+---------------------------------------------------------------------------
+-- Self-update boot (see fe/selfupdate.lua)
+-- A newer build fetched by "Update Frontend" lives in the save folder as
+-- updates/G1R-Frontend-<version>.love, named in updates/current.txt. When it
+-- is newer than this file, it is mounted over this one and its main.lua runs
+-- instead. A build that didn't finish starting last time (updates/starting.txt
+-- still names it) is set aside and this built-in build runs.
+-- Only love.filesystem is used here: nothing of the frontend is loaded yet.
+---------------------------------------------------------------------------
+if not FE_BOOTED then
+  FE_BOOTED = "builtin"
+  local fs = love.filesystem
+  local function parts(v)
+    local a, b, c = tostring(v or ""):match("^(%d+)%.(%d+)%.?(%d*)")
+    return a and { tonumber(a), tonumber(b), tonumber(c) or 0 } or nil
+  end
+  local function newer(x, y)
+    local a, b = parts(x), parts(y)
+    if not a then return false end
+    if not b then return true end
+    for i = 1, 3 do
+      if a[i] ~= b[i] then return a[i] > b[i] end
+    end
+    return false
+  end
+  local function versionHere()
+    local text = fs.getInfo("fe/version.lua") and fs.read("fe/version.lua")
+    return text and text:match('"([%d%.]+)"') or nil
+  end
+  local function setAside(file)
+    pcall(fs.write, "updates/failed.txt", tostring(file))
+    pcall(fs.remove, "updates/current.txt")
+    pcall(fs.remove, "updates/starting.txt")
+  end
+  local ok, err = pcall(function()
+    local cur = fs.getInfo("updates/current.txt") and fs.read("updates/current.txt")
+    local version, file = tostring(cur or ""):match("^%s*([%d%.]+)%s*|%s*(%S+)")
+    if not (version and file and fs.getInfo(file)) then return end
+    -- the built-in build is the newer one (copied over by hand): use it
+    if not newer(version, versionHere()) then return end
+    local last = fs.getInfo("updates/starting.txt") and fs.read("updates/starting.txt")
+    if last and last:match("^%s*(.-)%s*$") == file then setAside(file) return end
+    if not fs.mount(file, "", false) then return end
+    if versionHere() ~= version or not fs.getInfo("main.lua") then
+      fs.unmount(file)
+      return
+    end
+    for name in pairs(package.loaded) do
+      if name:match("^fe%.") then package.loaded[name] = nil end
+    end
+    local chunk = fs.load("main.lua")
+    fs.write("updates/starting.txt", file)
+    FE_BOOTED = file
+    chunk()
+  end)
+  if FE_BOOTED ~= "builtin" then
+    if ok then return end
+    -- the newer build broke while loading: back to this one
+    pcall(fs.unmount, FE_BOOTED)
+    setAside(FE_BOOTED)
+    FE_BOOT_ERROR = tostring(err)
+    FE_BOOTED = "builtin"
+    for name in pairs(package.loaded) do
+      if name:match("^fe%.") then package.loaded[name] = nil end
+    end
+  end
+end
+
 local UI = require("fe.ui")
 local FS = require("fe.nativefs")
 local R = require("fe.recomp")
@@ -203,10 +271,20 @@ function love.load()
   stack = { Main }
   App.updateIn = love.thread.getChannel("fe_update_in")
   App.updateOut = love.thread.getChannel("fe_update_out")
+  -- channels outlive a restart: drop anything left from before it
+  App.updateIn:clear()
+  App.updateOut:clear()
   local thread = love.thread.newThread("fe/update_worker.lua")
   thread:start()
   App.thread = thread
   if not found then App.askFolder() end
+  App.VERSION = require("fe.version")
+  pcall(love.window.setTitle, "G1R Frontend " .. tostring(App.VERSION))
+  if FE_BOOT_ERROR then
+    App.message("Update Frontend", "The downloaded build didn't start, so the frontend "
+      .. "went back to build " .. tostring(App.VERSION) .. ".\n\n" .. FE_BOOT_ERROR)
+    FE_BOOT_ERROR = nil
+  end
 end
 
 local function computeView()
@@ -279,7 +357,16 @@ local function stepTab(dir)
   if #stack == 1 and Main.stepTab then Main:stepTab(dir) end
 end
 
+-- A downloaded build counts as started once it has run for a few seconds.
+local bootSettle = 0
 function love.update(dt)
+  if FE_BOOTED and FE_BOOTED ~= "builtin" and bootSettle >= 0 then
+    bootSettle = bootSettle + dt
+    if bootSettle > 3 then
+      pcall(love.filesystem.remove, "updates/starting.txt")
+      bootSettle = -1
+    end
+  end
   if toast.time > 0 then toast.time = toast.time - dt end
   if windowSaveTimer > 0 then
     windowSaveTimer = windowSaveTimer - dt

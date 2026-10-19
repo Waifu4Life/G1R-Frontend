@@ -2,6 +2,7 @@
 -- GitHub. Uses curl, which comes with Windows 10+ and SteamOS / Linux.
 --
 -- In  (fe_update_in):  { id, cmd = "fetch", url }
+--                      { cmd = "stop" }  (ends the thread before a restart)
 --                      { id, cmd = "download", url, path, sumsUrl?, name? }
 -- Out (fe_update_out): { id, ok, body | path | message }
 
@@ -75,6 +76,7 @@ end
 
 while true do
   local job = inbox:demand()
+  if type(job) == "table" and job.cmd == "stop" then break end
   local res
   if job.cmd == "fetch" then
     local body = fetch(job.url)

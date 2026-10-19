@@ -63,11 +63,14 @@ UI.colors = {
 }
 
 local fontCache = {}
+-- Plain Pixel's pixel grid is 1/15 em: sizes 15, 30, 45... draw every pixel
+-- the same size. Other sizes still work but give uneven strokes.
+local pixelSize = setmetatable({}, { __mode = "k" })
 function UI.pixel(size)
   local key = "p" .. size
   if not fontCache[key] then
     local ok, f = pcall(love.graphics.newFont, "assets/fonts/PlainPixel-Regular.ttf", size)
-    if not ok then f = love.graphics.newFont(size) end
+    if not ok then f = love.graphics.newFont(size) else pixelSize[f] = size end
     f:setFilter("nearest", "nearest")
     fontCache[key] = f
   end
@@ -84,15 +87,43 @@ function UI.setColor(c, a)
   love.graphics.setColor(c[1], c[2], c[3], a or c[4] or 1)
 end
 
--- Text centred in a box, squeezed sideways if it's too wide.
+-- Text centred in a box, squeezed sideways if it's too wide. A label with
+-- "\n" in it ("Update\nFrontend") is drawn as stacked, centred lines; with
+-- the pixel font the lines sit close together (Plain Pixel's own line height
+-- is almost two letters tall).
 function UI.textCentered(text, font, x, y, w, h, color)
   text = UI.safe(text)
   love.graphics.setFont(font)
-  local tw, th = font:getWidth(text), font:getHeight()
-  local sx = 1
-  if tw > w - 16 and tw > 0 then sx = (w - 16) / tw end
   UI.setColor(color or UI.colors.text)
-  love.graphics.print(text, math.floor(x + (w - tw * sx) / 2), math.floor(y + (h - th) / 2), 0, sx, 1)
+  if not text:find("\n", 1, true) then
+    local tw, th = font:getWidth(text), font:getHeight()
+    local sx = 1
+    if tw > w - 16 and tw > 0 then sx = (w - 16) / tw end
+    love.graphics.print(text, math.floor(x + (w - tw * sx) / 2), math.floor(y + (h - th) / 2), 0, sx, 1)
+    return
+  end
+  local lines = {}
+  for line in (text .. "\n"):gmatch("(.-)\n") do lines[#lines + 1] = line end
+  local size = pixelSize[font]
+  local step, inkTop, inkH
+  if size then
+    step = math.floor(size * 0.92 + 0.5)            -- baseline to baseline
+    local cap = math.floor(size * 0.733 + 0.5)       -- capital letter height
+    inkTop = math.floor(font:getAscent() - cap + 0.5) -- empty space above capitals
+    inkH = step * (#lines - 1) + cap
+  else
+    step, inkTop = font:getHeight(), 0
+    inkH = step * #lines
+  end
+  local top = math.floor(y + (h - inkH) / 2) - inkTop
+  local widest = 0
+  for _, line in ipairs(lines) do widest = math.max(widest, font:getWidth(line)) end
+  local sx = 1
+  if widest > w - 16 and widest > 0 then sx = (w - 16) / widest end
+  for i, line in ipairs(lines) do
+    local lw = font:getWidth(line) * sx
+    love.graphics.print(line, math.floor(x + (w - lw) / 2), top + (i - 1) * step, 0, sx, 1)
+  end
 end
 
 -- Text left-aligned on one line, cut with "..." when too wide.

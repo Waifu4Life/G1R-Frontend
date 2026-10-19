@@ -9,6 +9,7 @@ local O = require("fe.overlays")
 local Catalog = require("fe.catalog")
 local Config = require("fe.config")
 local S = require("fe.serial")
+local SelfUpdate = require("fe.selfupdate")
 
 local M = { activeTab = 1, focus = "tab1", modScroll = 0, modFilter = "all", modSort = "order",
   modQuery = "", modUpdates = {},
@@ -440,7 +441,9 @@ local MENU = {
 }
 
 ---------------------------------------------------------------------------
--- Bottom bar: controller swap, Settings, the green buttons, Save Sync, EXIT
+-- Bottom bar: the green buttons (Update Frontend, Update G1R, Patch Notes),
+-- controller swap, then the white icon buttons (Folder, Settings, Save Sync,
+-- BOX, Online, SKINS)
 ---------------------------------------------------------------------------
 local release
 
@@ -714,20 +717,28 @@ local function openTab(tab, name)
   else App.message(name, tostring(err)) end
 end
 
+local function updateFrontend()
+  App.toast("Checking for a new frontend build...")
+  SelfUpdate.check(App, function(rel, err)
+    if not rel then App.message("Update Frontend", err or "GitHub's answer couldn't be read.") return end
+    App.push(O.frontendUpdate(rel, {
+      current = SelfUpdate.VERSION,
+      newer = SelfUpdate.isNewer(rel),
+      onUpdate = function() SelfUpdate.update(App, rel) end,
+    }))
+  end)
+end
+
 local function bottomBar(items)
   local y, h = 990, 80
   local greens = {
-    { "bb_folder", "Open Game Folder", 8, 296, function()
-      if needFolder() then return end
-      local ok, err = FS.openFolder(R.dir)
-      if ok == false then App.message("Open Game Folder", tostring(err)) end
-    end },
-    { "bb_updates", "Check for Updates", 314, 300, function() checkUpdates("check") end },
-    { "bb_notes", "Patch Notes", 624, 266, function() checkUpdates("notes") end },
+    { "bb_frontend", "Update\nFrontend", 8, 296, updateFrontend },
+    { "bb_updates", "Update\nG1R", 314, 300, function() checkUpdates("check") end },
+    { "bb_notes", "Patch\nNotes", 624, 266, function() checkUpdates("notes") end },
   }
   for _, g in ipairs(greens) do
     items[#items + 1] = { id = g[1], label = g[2], x = g[3], y = y, w = g[4], h = h,
-      fill = UI.colors.green, edge = UI.colors.greenEdge, font = UI.pixel(33), onPress = g[5] }
+      fill = UI.colors.green, edge = UI.colors.greenEdge, font = UI.pixel(45), onPress = g[5] }
   end
   items[#items + 1] = { id = "bb_swap", kind = "swap", x = 900, y = y, w = 196, h = h,
     onPress = function()
@@ -735,19 +746,22 @@ local function bottomBar(items)
       App.toast(Config.data.swapAB and "Gamepad: B confirms, A cancels" or "Gamepad: A confirms, B cancels")
     end }
   local icons = {
+    { "bb_folder", "Folder", "folder", function()
+      if needFolder() then return end
+      local ok, err = FS.openFolder(R.dir)
+      if ok == false then App.message("Open Game Folder", tostring(err)) end
+    end },
     { "bb_settings", "Settings", "gear", function() M.openSettings() end },
     { "bb_sync", "Save Sync", "sync", function() saveSync() end },
     { "bb_box", "BOX", "box", function() openTab("box", "Box") end },
     { "bb_online", "Online", "globe", function() openTab("online", "Online") end },
     { "bb_skins", "SKINS", "brush", function() openTab("skins", "Skins") end },
   }
-  local ix, iw, gap = 1104, 130, 7
+  local ix, iw, gap = 1102, 129, 7
   for i, ic in ipairs(icons) do
     items[#items + 1] = { id = ic[1], label = ic[2], icon = ic[3], kind = "plain",
       x = ix + (i - 1) * (iw + gap), y = y, w = iw, h = h, onPress = ic[4] }
   end
-  items[#items + 1] = { id = "bb_exit", label = "EXIT", kind = "plain", x = 1793, y = y, w = 119, h = h,
-    font = UI.pixel(44), onPress = M.confirmExit }
 end
 
 -- Small line icons for the bottom bar.
@@ -778,6 +792,10 @@ local function drawIcon(kind, cx, cy)
     love.graphics.line(cx - 15, cy, cx + 15, cy)
     love.graphics.line(cx - 12, cy - 8, cx + 12, cy - 8)
     love.graphics.line(cx - 12, cy + 8, cx + 12, cy + 8)
+  elseif kind == "folder" then
+    love.graphics.polygon("line", cx - 16, cy - 12, cx - 6, cy - 12, cx - 2, cy - 8,
+      cx + 16, cy - 8, cx + 16, cy + 13, cx - 16, cy + 13)
+    love.graphics.line(cx - 16, cy - 3, cx + 16, cy - 3)
   elseif kind == "brush" then
     love.graphics.line(cx + 12, cy - 15, cx - 2, cy + 1)
     love.graphics.line(cx + 15, cy - 12, cx + 1, cy + 4)

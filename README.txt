@@ -1,4 +1,4 @@
-G1R FRONTEND - build 8
+G1R FRONTEND - 1.03.0
 
 WHAT YOU NEED
   LOVE 11.5 (the same engine Gen1 Recomp uses): https://love2d.org
@@ -8,6 +8,19 @@ WHAT YOU NEED
     and run:  ./love-11.5-x86_64.AppImage G1R-Frontend.love
     To use it in Game Mode, add the AppImage to Steam as a non-Steam game
     with G1R-Frontend.love (full path) as its launch option.
+
+UPDATING
+  Bottom left, three green buttons:
+  - Update Frontend: shows the newest release of this frontend on GitHub
+    (date, build and what's new). Update & Restart downloads it and restarts
+    into it. Your G1R-Frontend.love is never overwritten: the new build is
+    kept in the frontend's save folder (updates/) and started from there.
+    If a downloaded build won't start, the frontend goes back to the
+    built-in one by itself. Copying a newer G1R-Frontend.love over yours
+    by hand also works; the newer of the two always runs.
+  - Update G1R: checks for and downloads a Gen1 Recomp update.
+  - Patch Notes: Gen1 Recomp's latest patch notes.
+  The white Folder button opens the Gen1 Recomp folder.
 
 FIRST START
   The frontend looks for Gen1 Recomp next to itself. Put G1R-Frontend.love in

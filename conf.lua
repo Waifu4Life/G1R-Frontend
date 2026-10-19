@@ -1,7 +1,10 @@
 function love.conf(t)
   t.identity = "g1r-frontend"
   t.version = "11.5"
-  t.window.title = "G1R Frontend (build 8)"
+  -- read, not require: main.lua may still swap in a newer fe/version.lua
+  local ok, text = pcall(love.filesystem.read, "fe/version.lua")
+  local version = ok and type(text) == "string" and text:match('"([%d%.]+)"') or ""
+  t.window.title = "G1R Frontend " .. version
   t.window.width = 1280
   t.window.height = 720
   t.window.minwidth = 640

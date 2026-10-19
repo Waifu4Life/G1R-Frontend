@@ -7,6 +7,7 @@
 --   O.textInput(title, text, onDone) typing, with an on-screen keyboard
 --   O.fileBrowser(opts)              pick a file or folder on the computer
 --   O.textViewer(title, text)        long scrolling text (patch notes)
+--   O.frontendUpdate(rel, opts)      "Update Frontend": date, build, notes
 
 local UI = require("fe.ui")
 local FS = require("fe.nativefs")
@@ -484,6 +485,122 @@ function O.textViewer(title, text)
       love.graphics.print(lines[i], x + 50, y + 90 + (i - 1) * LH - self.scroll)
     end
     love.graphics.setScissor()
+    for _, it in ipairs(items) do UI.button(it, it.id == focusId) end
+  end
+
+  function self:back() O.app.pop() return true end
+  return self
+end
+
+---------------------------------------------------------------------------
+-- Update Frontend: the newest release's date, build and notes, with CANCEL
+-- and Update & Restart. rel = { version, date, notes }, opts = {
+--   current = running version, newer = bool, onUpdate = function }.
+-- Up/Down (and the wheel) scroll long notes.
+---------------------------------------------------------------------------
+function O.frontendUpdate(rel, opts)
+  opts = opts or {}
+  local self = { kind = "frontendUpdate", scroll = 0, rowH = 1 }
+  local X, Y, W, H = 613, 157, 662, 633
+  local PAD = 30
+  -- headings in the pixel font at an exact 2x of its grid (crisp), the notes
+  -- in the plain sans the save cards use
+  local headFont = UI.pixel(30)
+  local bodyFont = UI.sans(26)
+  local HEAD_LH = 40
+  local BODY_LH = bodyFont:getHeight() + 2
+  local BUTTON_Y = Y + H - 104
+
+  local notes = rel.notes ~= "" and rel.notes or "No notes for this release."
+  -- GitHub release text usually repeats its own title on the first line
+  local firstLine = notes:match("^([^\n]*)") or ""
+  if firstLine:lower():find("frontend", 1, true) and firstLine:find(tostring(rel.version), 1, true) then
+    notes = notes:gsub("^[^\n]*\n*", "")
+  end
+  notes = notes:gsub("\n\n+", "\n")
+  if notes == "" then notes = "No notes for this release." end
+  local lines = UI.wrap(bodyFont, notes, W - PAD * 2)
+
+  local heading = {
+    { (rel.date ~= "" and rel.date or "Latest") .. ": ",
+      opts.newer and "New Update" or "Latest Release", UI.colors.white },
+    { "Build: ", tostring(rel.version), UI.colors.white },
+  }
+  if not opts.newer then
+    heading[#heading + 1] = { "You have: ", tostring(opts.current) .. " (up to date)", UI.colors.ok }
+  end
+  heading[#heading + 1] = { "What's New:", "", UI.colors.white }
+
+  local textTop = Y + 26
+  local bodyTop = textTop + #heading * HEAD_LH + 20
+  local bodyBottom = BUTTON_Y - 18
+  local function viewH() return bodyBottom - bodyTop end
+  local function clamp()
+    local maxS = math.max(0, #lines * BODY_LH - viewH())
+    self.scroll = math.max(0, math.min(maxS, self.scroll))
+  end
+
+  function self:build()
+    local bw, bh = 268, 82
+    return {
+      { id = "fu_cancel", label = "CANCEL", x = X + 25, y = BUTTON_Y, w = bw, h = bh,
+        fill = UI.colors.green, edge = UI.colors.greenEdge, font = UI.pixel(45),
+        onPress = function() O.app.pop() end },
+      { id = "fu_update", label = opts.newer and "Update &\nRestart" or "Up to Date",
+        x = X + W - 25 - bw, y = BUTTON_Y, w = bw, h = bh,
+        fill = opts.newer and UI.colors.green or UI.colors.rename,
+        edge = opts.newer and UI.colors.greenEdge or UI.colors.panelEdge,
+        font = UI.pixel(opts.newer and 45 or 30),
+        onPress = function()
+          if not opts.newer then return end
+          O.app.pop()
+          if opts.onUpdate then opts.onUpdate() end
+        end },
+    }
+  end
+
+  function self:defaultFocus() return opts.newer and "fu_update" or "fu_cancel" end
+
+  function self:nav(dx, dy)
+    if dy ~= 0 then self.scroll = self.scroll + dy * BODY_LH * 3 clamp() return true end
+    return false
+  end
+
+  function self:wheel(dy) self.scroll = self.scroll - dy * BODY_LH * 3 clamp() end
+
+  function self:draw(items, focusId)
+    dimBehind()
+    UI.setColor(UI.colors.bg)
+    love.graphics.rectangle("fill", X, Y, W, H, 8, 8)
+    love.graphics.setLineWidth(4)
+    UI.setColor(UI.colors.white)
+    love.graphics.rectangle("line", X, Y, W, H, 8, 8)
+    love.graphics.setLineWidth(1)
+
+    love.graphics.setFont(headFont)
+    local y = textTop
+    for _, h in ipairs(heading) do
+      local label, value = UI.safe(h[1]), UI.safe(h[2])
+      UI.setColor(UI.colors.tabBorder)      -- labels in yellow
+      love.graphics.print(label, X + PAD, y)
+      UI.setColor(h[3])
+      love.graphics.print(value, X + PAD + headFont:getWidth(label), y)
+      y = y + HEAD_LH
+    end
+    UI.setColor(UI.colors.panelEdge)
+    love.graphics.rectangle("fill", X + PAD, bodyTop - 12, W - PAD * 2, 2)
+
+    love.graphics.setScissor(O.app.toScreen(X + PAD, bodyTop, W - PAD * 2, viewH()))
+    love.graphics.setFont(bodyFont)
+    UI.setColor(UI.colors.white)
+    local first = math.max(1, math.floor(self.scroll / BODY_LH) + 1)
+    for i = first, math.min(#lines, first + math.ceil(viewH() / BODY_LH) + 1) do
+      love.graphics.print(lines[i], X + PAD, bodyTop + (i - 1) * BODY_LH - self.scroll)
+    end
+    love.graphics.setScissor()
+    if #lines * BODY_LH > viewH() then
+      UI.textCentered("Up / Down to scroll", UI.sans(18), X, bodyBottom - 2, W, 20, UI.colors.dim)
+    end
     for _, it in ipairs(items) do UI.button(it, it.id == focusId) end
   end
 
