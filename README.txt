@@ -1,4 +1,4 @@
-G1R FRONTEND - 1.03.0
+G1R FRONTEND - 1.04.0
 
 WHAT YOU NEED
   LOVE 11.5 (the same engine Gen1 Recomp uses): https://love2d.org

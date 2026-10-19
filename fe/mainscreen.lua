@@ -92,6 +92,9 @@ end
 
 function M.init(app)
   App = app
+  -- the Mods tab's Sort choice is kept between sessions
+  local sort = Config.data.modSort
+  if sort == "order" or sort == "name" or sort == "category" then M.modSort = sort end
   for _, tab in ipairs(Catalog.tabs) do
     for _, g in ipairs(tab.games or {}) do loadImage(g) end
   end
@@ -1296,7 +1299,9 @@ local function modsLayout(items)
   local sortLabel = ({ order = "Load order", name = "Name", category = "Category" })[M.modSort]
   local tools = {
     { "m_sort", "Sort: " .. sortLabel, UI.colors.panel2, function()
-      M.modSort = ({ order = "name", name = "category", category = "order" })[M.modSort] end },
+      M.modSort = ({ order = "name", name = "category", category = "order" })[M.modSort]
+      Config.set("modSort", M.modSort)
+    end },
     { "m_update_all", "Update all", UI.colors.panel2, function() updateAllMods() end },
     { "m_check_updates", "Check for updates", UI.colors.panel2, function() checkForModUpdates() end },
     { "m_enable", "Enable all", UI.colors.ok, function()
@@ -1497,8 +1502,35 @@ local function rowOf(it)
   return nil
 end
 
+-- Up / Down inside the Mods list walk every row in order (each mod's
+-- "Enabled for" then "Details"), scrolling as they go, including the rows
+-- scrolled out of sight. Only past the first or last row does focus leave
+-- the list.
+local function navModList(items, cur, dy)
+  local list = {}
+  for _, it in ipairs(items) do
+    if it.modRow and it.rowIndex and not it.noFocus then list[#list + 1] = it end
+  end
+  table.sort(list, function(a, b)
+    if a.rowIndex ~= b.rowIndex then return a.rowIndex < b.rowIndex end
+    return a.y < b.y
+  end)
+  local at
+  for i, it in ipairs(list) do if it == cur then at = i end end
+  local target = at and list[at + dy]
+  if not target then return false end
+  M.focus = target.id
+  M:onFocus(target, "keys")
+  return true
+end
+
 function M:nav(dx, dy)
-  if dx == 0 then return false end
+  if dx == 0 then
+    local items = M:build()
+    local cur = UI.findItem(items, M.focus)
+    if cur and cur.modRow and dy ~= 0 then return navModList(items, cur, dy) end
+    return false
+  end
   local items = M:build()
   local cur = UI.findItem(items, M.focus)
   local row = cur and rowOf(cur)
