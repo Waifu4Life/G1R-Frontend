@@ -177,8 +177,69 @@ end
 local GEN1_BADGES = { "BOULDERBADGE", "CASCADEBADGE", "THUNDERBADGE", "RAINBOWBADGE",
   "SOULBADGE", "MARSHBADGE", "VOLCANOBADGE", "EARTHBADGE" }
 
+-- Gen 3 (FireRed/LeafGreen/Ruby/Sapphire/Emerald): badges are event flags
+-- (FLAG_BADGE01_GET..08), which sit at a different number in each game, and
+-- the Pokedex is save.dex.caught/owned -- the same places Recomp's own save
+-- list reads (src/core/SaveData.lua slotSummary).
+local GEN3_BADGE_FLAG = {
+  firered = 0x820, leafgreen = 0x820,
+  emerald = 0x867,
+  ruby = 0x807, sapphire = 0x807,
+}
+
+local function gen3Flag(flags, id, name)
+  if type(flags) ~= "table" then return false end
+  return flags[id] == true or flags[tostring(id)] == true
+    or flags[("0x%X"):format(id)] == true or flags[("0x%x"):format(id)] == true
+    or flags[name] == true
+end
+
+function R.gen3Counts(save, gameId)
+  local version = (type(save.version) == "string" and save.version or gameId or ""):lower()
+  local first
+  for game, id in pairs(GEN3_BADGE_FLAG) do
+    if version:find(game, 1, true) then first = id end
+  end
+  local badges = 0
+  if first then
+    for i = 0, 7 do
+      if gen3Flag(save.flags, first + i, ("FLAG_BADGE%02d_GET"):format(i + 1)) then
+        badges = badges + 1
+      end
+    end
+  end
+  if badges == 0 then
+    local p = type(save.player) == "table" and save.player or {}
+    local list = save.badges or p.badges
+    if type(list) == "table" then badges = countTrue(list) end
+  end
+  -- caught Pokemon, each species once (caught and owned can both be there)
+  local dexT = type(save.dex) == "table" and save.dex
+    or type(save.pokedex) == "table" and save.pokedex or {}
+  local seen, dex = {}, 0
+  for _, key in ipairs({ "caught", "owned" }) do
+    local t = dexT[key]
+    if type(t) == "table" then
+      for sp, on in pairs(t) do
+        local k = tostring(sp)
+        if on and on ~= 0 and not seen[k] then seen[k] = true dex = dex + 1 end
+      end
+    end
+  end
+  -- Pokemon brought over from a cartridge save
+  local ci = type(save.modData) == "table" and type(save.modData.cartImport) == "table"
+    and save.modData.cartImport
+  if ci and type(ci.dexOwned) == "table" then
+    for _, nat in ipairs(ci.dexOwned) do
+      local k = tostring(nat)
+      if not seen[k] then seen[k] = true dex = dex + 1 end
+    end
+  end
+  return dex, badges
+end
+
 -- Name, badges, play time and Pokedex count, like Recomp's save list.
-function R.summarize(save, gen)
+function R.summarize(save, gen, gameId)
   if type(save) ~= "table" then return nil end
   local p = type(save.player) == "table" and save.player or {}
   local name = p.name or save.name or save.playerName
@@ -192,8 +253,7 @@ function R.summarize(save, gen)
     dex = countTrue(save.pokedex and save.pokedex.caught)
     badges = countTrue(p.badges) + countTrue(p.kantoBadges)
   else
-    local list = save.badges or p.badges
-    if type(list) == "table" then badges = countTrue(list) end
+    dex, badges = R.gen3Counts(save, gameId)
   end
   local pt = save.playTime or save.playtime or p.playtime
   local secs
@@ -251,7 +311,7 @@ function R.listSlots(gameId, cartId)
       id = id,
       label = type(reg.names) == "table" and reg.names[id] or nil,
       exists = save ~= nil,
-      summary = R.summarize(save, gen),
+      summary = R.summarize(save, gen, gameId),
       active = id == active,
     }
   end
