@@ -1,5 +1,6 @@
--- What each tab shows. `id` is Gen1 Recomp's game id for the games it runs;
--- spin-offs have their own ids and aren't playable yet.
+-- What each tab shows. `id` is Gen1 Recomp's game id. `soon` marks a game
+-- Gen1 Recomp can't run yet: its card only offers Custom Art. Once Recomp adds
+-- it, remove `soon` here and add the game to R.GAMES in fe/recomp.lua.
 -- `boxes` are the bundled box arts offered by Cust. Art (first = default).
 
 local Catalog = {}
@@ -40,23 +41,31 @@ Catalog.tabs = {
     },
   },
   {
-    id = "spinoffs", label = "Spin-Offs", spinoff = true,
+    id = "gen4", label = "Gen 4",
     games = {
-      { id = "pinball", name = "Pinball", boxes = {
-        { "North America", "na_pinball_box.jpg" }, { "Japan", "jp_pinball_box.jpg" } } },
-      { id = "tcg", name = "Trading Card Game", boxes = {
-        { "North America", "na_tradingcard_box.jpg" }, { "Japan", "jp_tradingcard_box.jpg" } } },
-      { id = "tcg2", name = "TCG 2", boxes = {
-        { "North America", "na_tradingcard2_box.jpg" }, { "Japan", "jp_tradingcard2_box.jpg" } } },
-      { id = "puzzle", name = "Puzzle Challenge", boxes = {
-        { "North America", "na_panepon_box.jpg" }, { "Japan", "jp_panepon_box.jpg" } } },
-      { id = "picross", name = "Picross", boxes = {
-        { "North America", "na_picross_box.jpg" } } },
-      { id = "pinballrs", name = "Pinball R&S", boxes = {
-        { "North America", "na_pinballrubysapphire_box.jpg" },
-        { "Japan", "jp_pinballrubysapphire_box.jpg" } } },
-      { id = "mysterydungeon", name = "Mystery Dungeon", boxes = {
-        { "North America", "na_mysterydungeon_box.jpg" }, { "Japan", "jp_mysterydungeon_box.jpg" } } },
+      { id = "heartgold", name = "Heart Gold", boxes = {
+        { "North America", "na_heartgold_box.jpg" }, { "Japan", "jp_heartgold_box.jpg" } } },
+      { id = "soulsilver", name = "Soul Silver", boxes = {
+        { "North America", "na_soulsilver_box.jpg" }, { "Japan", "jp_sousilver_box.jpg" } } },
+      { id = "diamond", name = "Diamond", soon = true, boxes = {
+        { "North America", "na_diamond_box.jpg" }, { "Japan", "jp_diamond_box.png" } } },
+      { id = "pearl", name = "Pearl", soon = true, boxes = {
+        { "North America", "na_pearl_box.jpg" }, { "Japan", "jp_pearl_box.jpg" } } },
+      { id = "platinum", name = "Platinum", soon = true, boxes = {
+        { "North America", "na_platinum_box.jpg" }, { "Japan", "jp_platinum_box.png" } } },
+    },
+  },
+  {
+    id = "gen5", label = "Gen 5",
+    games = {
+      { id = "black", name = "Black", boxes = {
+        { "North America", "na_black_box.png" }, { "Japan", "jp_black_box.jpg" } } },
+      { id = "white", name = "White", boxes = {
+        { "North America", "na_white_box.jpg" }, { "Japan", "jp_white_box.jpg" } } },
+      { id = "black2", name = "Black 2", soon = true, boxes = {
+        { "North America", "na_black2_box.jpg" }, { "Japan", "jp_black2_box.jpg" } } },
+      { id = "white2", name = "White 2", soon = true, boxes = {
+        { "North America", "na_white2_box.jpg" }, { "Japan", "jp_white2_box.jpg" } } },
     },
   },
   { id = "mods", label = "Mods" },
@@ -66,7 +75,6 @@ Catalog.tabs = {
 Catalog.byId = {}
 for _, tab in ipairs(Catalog.tabs) do
   for _, g in ipairs(tab.games or {}) do
-    g.spinoff = tab.spinoff == true
     Catalog.byId[g.id] = g
   end
 end

@@ -5,7 +5,7 @@ Pick your games from their box art, manage saves and mods, and update Gen1 Recom
 with keyboard, mouse or gamepad.
 
 ## Features
-- Gen 1 & 2, Gen 3 and Spin-Offs tabs with box art (bundled or your own pictures)
+- Gen 1 & 2, Gen 3, Gen 4 and Gen 5 tabs with box art (bundled or your own pictures)
 - Per-game Menu: Custom Art, Save Manager (import, export, duplicate, rename, edit, delete,
   new slot), Custom Cart, ID Sync
 - Mods tab: per-game on/off, load order, updates and versions from GitHub, dependencies,

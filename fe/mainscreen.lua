@@ -1,4 +1,4 @@
--- The main screen: the five tabs along the top, the game cards (each with
+-- The main screen: the tabs along the top, the game cards (each with
 -- its save under it and a Menu drop-down), the Mods tab, and the bar along
 -- the bottom.
 
@@ -58,7 +58,7 @@ end
 
 function M.refreshGame(gameId)
   local game = Catalog.byId[gameId]
-  if not game or game.spinoff or not R.root then return end
+  if not game or game.soon or not R.root then return end
   local cartId, cartTitle = cartOf(gameId)
   local info = R.listSlots(gameId, cartId)
   local lines = {}
@@ -108,6 +108,243 @@ local function needFolder()
   return true
 end
 
+---------------------------------------------------------------------------
+-- Phone layout (UI.mobile): the shared pieces.
+--   Strips:   the top and bottom menus, one row you scroll sideways, with an
+--             arrow at each end and a fade where more buttons are hiding.
+--   Carousel: the games, 1 at a time held upright and up to 3 held sideways.
+-- Nothing here runs on a computer.
+---------------------------------------------------------------------------
+local L = {}          -- this frame's measurements
+local strips = { tabs = { scroll = 0, target = 0 }, bottom = { scroll = 0, target = 0 } }
+local cars = {}       -- tab id -> { pos, target, step, vis, max, count }
+local lastGame = {}   -- tab id -> the game D-pad focus was last on
+
+local function clamp(v, lo, hi) return math.max(lo, math.min(hi, v)) end
+
+local function measure()
+  L.margin, L.chev = 16, 72
+  L.topY, L.topH = 14, 96
+  L.barH = 104
+  L.barY = UI.H - L.barH - 14
+  L.y0 = L.topY + L.topH + 14
+  L.y1 = L.barY - 14 - (R.root and 0 or 34)   -- room for the "folder not set" note
+  L.x0 = L.margin + L.chev + 8
+  L.vw = UI.W - L.x0 * 2
+end
+
+local function carOf(tab)
+  local c = cars[tab.id]
+  if not c then
+    c = { pos = 0, target = 0, step = 1, vis = 1, max = 0, count = #tab.games }
+    cars[tab.id] = c
+  end
+  return c
+end
+
+-- Places a row of items along a strip. Everything fits: they are spread out
+-- and no arrows show. Otherwise the row scrolls between two arrows.
+local function layoutStrip(name, row, y, h, gap, items)
+  local st = strips[name]
+  local total = -gap
+  for _, it in ipairs(row) do total = total + it.w + gap end
+  local fullW = UI.W - L.margin * 2
+  st.offs, st.list = {}, {}
+  if total <= fullW then
+    st.scrollable, st.max, st.scroll, st.target = false, 0, 0, 0
+    local spread = #row > 1 and (fullW - total) / (#row - 1) or 0
+    local x = L.margin
+    for i, it in ipairs(row) do
+      it.x, it.y, it.h = x, y, h
+      st.offs[it.id] = { off = x - L.margin, w = it.w }
+      x = x + it.w + gap + spread
+    end
+    return
+  end
+  local ax, aw = L.x0, L.vw
+  st.scrollable, st.ax, st.aw, st.y, st.h = true, ax, aw, y, h
+  st.max = total - aw
+  st.target = clamp(st.target, 0, st.max)
+  st.scroll = clamp(st.scroll, 0, st.max)
+  local off = 0
+  local clip = { ax, y - 10, aw, h + 20 }
+  for _, it in ipairs(row) do
+    st.offs[it.id] = { off = off, w = it.w }
+    st.list[#st.list + 1] = math.min(off, st.max)
+    it.x, it.y, it.h, it.clip = ax + off - math.floor(st.scroll), y, h, clip
+    it.stripHidden = it.x < ax - 1 or it.x + it.w > ax + aw + 1
+    off = off + it.w + gap
+  end
+  st.list[#st.list + 1] = st.max
+  local function arrow(dir, x, on)
+    items[#items + 1] = { id = "chev_" .. name .. (dir < 0 and "_l" or "_r"), kind = "chev", dir = dir,
+      navSkip = true, active = on, x = x, y = y, w = L.chev, h = h,
+      onPress = function() if on then M.stepStrip(name, dir) end end }
+  end
+  arrow(-1, L.margin, st.target > 0.5)
+  arrow(1, UI.W - L.margin - L.chev, st.target < st.max - 0.5)
+end
+
+-- The start of whichever button is nearest, so a strip never rests mid-button.
+local function snapStrip(st, want)
+  local best = clamp(want, 0, st.max)
+  local bestD
+  for _, off in ipairs(st.list or {}) do
+    local d = math.abs(off - want)
+    if not bestD or d < bestD then best, bestD = off, d end
+  end
+  return best
+end
+
+function M.stepStrip(name, dir)
+  local st = strips[name]
+  if not st.scrollable then return end
+  st.target = snapStrip(st, st.target + dir * st.aw * 0.8)
+end
+
+-- After a swipe or arrow tap the focused game may have left the screen. Focus
+-- follows, so the controller carries on from what can be seen.
+local function focusIntoView(tab)
+  if not tab.games then return end
+  local car = carOf(tab)
+  local kind, gid = tostring(M.focus):match("^(%a+)_(.+)$")
+  if kind == "dd" then
+    kind, gid = "menu", gid:match("^(.+)_%d+$")
+  end
+  if kind ~= "card" and kind ~= "menu" then return end
+  local at
+  for i, g in ipairs(tab.games) do if g.id == gid then at = i end end
+  if not at then return end
+  local first = math.floor(car.target + 0.5) + 1
+  local i = clamp(at, first, first + car.vis - 1)
+  M.focus = kind .. "_" .. tab.games[i].id
+  M.seenFocus = M.focus
+  lastGame[tab.id] = tab.games[i].id
+end
+
+function M.stepCarousel(dir)
+  local tab = Catalog.tabs[M.activeTab]
+  if not tab.games then return end
+  local car = carOf(tab)
+  M.menuOpen = nil
+  car.target = clamp(math.floor(car.target + 0.5) + dir * car.vis, 0, car.max)
+  focusIntoView(tab)
+end
+
+-- Bring the focused thing on screen (D-pad, stick, shoulder buttons).
+local function reveal(id)
+  id = tostring(id)
+  for _, name in ipairs({ "tabs", "bottom" }) do
+    local st = strips[name]
+    local o = st.offs and st.offs[id]
+    if o then
+      if st.scrollable then
+        if o.off < st.target then st.target = o.off end
+        if o.off + o.w > st.target + st.aw then st.target = o.off + o.w - st.aw end
+        st.target = clamp(st.target, 0, st.max)
+      end
+      return
+    end
+  end
+  local tab = Catalog.tabs[M.activeTab]
+  if not tab.games then return end
+  local gid = id:match("^card_(.+)$") or id:match("^menu_(.+)$") or id:match("^dd_(.+)_%d+$")
+  if not gid then return end
+  for i, g in ipairs(tab.games) do
+    if g.id == gid then
+      local car = carOf(tab)
+      if i - 1 < car.target then car.target = i - 1 end
+      if i - 1 > car.target + car.vis - 1 then car.target = i - car.vis end
+      car.target = clamp(car.target, 0, car.max)
+      return
+    end
+  end
+end
+
+-- The screen just rotated: everything lands in place without sliding there.
+function M.layoutChanged()
+  M.seenFocus = nil
+  M.snapNext = true
+end
+
+function M:update(dt)
+  if not UI.mobile or not L.y0 then return end
+  if M.focus ~= M.seenFocus then
+    M.seenFocus = M.focus
+    reveal(M.focus)
+  end
+  local k = M.snapNext and 1 or 1 - math.exp(-dt * 14)
+  M.snapNext = nil
+  for _, st in pairs(strips) do
+    if not st.dragging then
+      st.scroll = st.scroll + (st.target - st.scroll) * k
+      if math.abs(st.target - st.scroll) < 0.5 then st.scroll = st.target end
+    end
+  end
+  for _, car in pairs(cars) do
+    if not car.dragging then
+      car.pos = car.pos + (car.target - car.pos) * k
+      if math.abs(car.target - car.pos) < 0.002 then car.pos = car.target end
+    end
+  end
+end
+
+-- A tapped button that was half off the strip slides fully into view.
+function M:afterTap() M.seenFocus = nil end
+
+-- Sideways drags. main.lua asks once a finger has moved far enough.
+function M:dragBegin(x, y, dx, dy)
+  if not UI.mobile or not L.y0 or math.abs(dx) <= math.abs(dy) then return false end
+  local name = (y < L.topY + L.topH + 10 and "tabs") or (y >= L.barY - 10 and "bottom") or nil
+  if name then
+    local st = strips[name]
+    if not st.scrollable then return false end
+    st.dragging = true
+    return { strip = st }
+  end
+  local tab = Catalog.tabs[M.activeTab]
+  if not tab.games then return false end
+  local car = carOf(tab)
+  if car.count < 1 then return false end
+  M.menuOpen = nil
+  car.dragging = true
+  return { car = car, tab = tab, start = car.pos }
+end
+
+function M:dragMove(d, dx)
+  if d.strip then
+    d.strip.scroll = clamp(d.strip.scroll - dx, 0, d.strip.max)
+    d.strip.target = d.strip.scroll
+    return
+  end
+  local car = d.car
+  -- past either end it drags stiffly and springs back
+  local past = car.pos < 0 or car.pos > car.max
+  car.pos = clamp(car.pos - (past and dx * 0.35 or dx) / car.step, -0.35, car.max + 0.35)
+  car.target = car.pos
+end
+
+function M:dragEnd(d, vx)
+  if d.strip then
+    d.strip.dragging = nil
+    d.strip.target = snapStrip(d.strip, d.strip.scroll - vx * 0.25)
+    return
+  end
+  local car = d.car
+  car.dragging = nil
+  local moved = car.pos - d.start
+  local flick = math.abs(vx) > 500
+  local dir = (flick and (vx < 0 and 1 or -1)) or (math.abs(moved) > 0.2 and (moved > 0 and 1 or -1)) or 0
+  local want
+  if dir > 0 then want = math.ceil(car.pos - 0.001)
+  elseif dir < 0 then want = math.floor(car.pos + 0.001)
+  else want = math.floor(car.pos + 0.5) end
+  -- a hard flick on the sideways layout turns a whole page
+  if flick and math.abs(vx) > 2600 then want = want + dir * (car.vis - 1) end
+  car.target = clamp(want, 0, car.max)
+  focusIntoView(d.tab)
+end
+
 local function recompFallback(title, msg, gameId)
   App.message(title, msg .. "\n\nGen1 Recomp's own launcher can do this instead.", {
     { label = "Open Gen1 Recomp", onPress = function()
@@ -121,7 +358,7 @@ end
 -- Launching
 ---------------------------------------------------------------------------
 local function launchGame(game)
-  if game.spinoff then
+  if game.soon then
     App.toast(game.name .. " isn't playable in Gen1 Recomp yet.")
     return
   end
@@ -400,7 +637,7 @@ local function idSync(game)
   App.push(O.panel(function()
     return { title = "ID Sync", width = 1100, blocks = {
       { kind = "text", text = ("Use %s - ID %05d across your saves?"):format(tostring(profile.name), tonumber(profile.id) or 0) },
-      { kind = "text", text = "Your Pokemon get the same OT name and ID, including the secret ID in Gen 3. Party, PC, daycare and launcher Box are included." },
+      { kind = "text", text = "Your Pokemon get the same OT name and ID, including the secret ID from Gen 3 on. Party, PC, daycare and launcher Box are included." },
       { kind = "text", text = "Shiny stays shiny. Personality only changes if needed; a Spinda's spots can change with it." },
       { kind = "gap", h = 10 },
       { kind = "buttons", cols = 2, buttons = {
@@ -555,7 +792,7 @@ end
 
 -- Fallback rows when Gen1 Recomp's own Settings can't be loaded.
 local function basicRows(opts)
-  return {
+  local rows = {
     { heading = "Launcher Options", note = "Applies immediately" },
     videoRow(),
     { label = "Reduce Motion", value = function() return onOff(opts.reduceMotion == true) end,
@@ -579,6 +816,8 @@ local function basicRows(opts)
     { label = "Auto Re-import", value = function() return onOff(opts.autoReimport == true) end,
       step = function() setOpt(function(o) o.autoReimport = not (o.autoReimport == true) end) end },
   }
+  if UI.mobile then table.remove(rows, 2) end   -- phones have no window to switch
+  return rows
 end
 
 -- Gen1 Recomp's gear menu, row for row: its Launcher Options, the Game
@@ -607,7 +846,7 @@ local function recompRows(model, pickIndex, setPick)
       local label = tostring(r.label or "")
       local blocked = r.safeModeBlocked and safe
       if label == "Video Mode" then
-        rows[#rows + 1] = videoRow()
+        if not UI.mobile then rows[#rows + 1] = videoRow() end
       elseif r.editText then
         rows[#rows + 1] = { label = label, note = r.note, value = function() return tostring(r.value()) end,
           action = { label = "Edit", onPress = function()
@@ -734,6 +973,7 @@ end
 
 local function bottomBar(items)
   local y, h = 990, 80
+  local firstItem = #items + 1
   local greens = {
     { "bb_frontend", "Update\nFrontend", 8, 296, updateFrontend },
     { "bb_updates", "Update\nG1R", 314, 300, function() checkUpdates("check") end },
@@ -764,6 +1004,15 @@ local function bottomBar(items)
   for i, ic in ipairs(icons) do
     items[#items + 1] = { id = ic[1], label = ic[2], icon = ic[3], kind = "plain",
       x = ix + (i - 1) * (iw + gap), y = y, w = iw, h = h, onPress = ic[4] }
+  end
+  if UI.mobile then
+    local row = {}
+    for i = firstItem, #items do
+      local it = items[i]
+      if it.icon then it.w = 150 end   -- a comfortable size for a thumb
+      row[#row + 1] = it
+    end
+    layoutStrip("bottom", row, L.barY, L.barH, 12, items)
   end
 end
 
@@ -812,21 +1061,22 @@ local function drawPlain(it, focused)
   love.graphics.setLineWidth(3)
   UI.setColor(UI.colors.white)
   love.graphics.rectangle("line", it.x, it.y, it.w, it.h, 8, 8)
+  local cy = it.y + math.floor((it.h - 80) / 2)   -- taller on the phone layout
   if it.kind == "swap" then
     local swap = Config.data.swapAB
     local top = swap and "B" or "A"
     local bottom = swap and "A" or "B"
     love.graphics.setLineWidth(3)
-    love.graphics.circle("line", it.x + 34, it.y + 21, 17)
-    love.graphics.circle("line", it.x + 34, it.y + 59, 17)
-    UI.textCentered(top, UI.sans(22), it.x + 17, it.y + 4, 34, 34, UI.colors.white)
-    UI.textCentered(bottom, UI.sans(22), it.x + 17, it.y + 42, 34, 34, UI.colors.white)
+    love.graphics.circle("line", it.x + 34, cy + 21, 17)
+    love.graphics.circle("line", it.x + 34, cy + 59, 17)
+    UI.textCentered(top, UI.sans(22), it.x + 17, cy + 4, 34, 34, UI.colors.white)
+    UI.textCentered(bottom, UI.sans(22), it.x + 17, cy + 42, 34, 34, UI.colors.white)
     local f = UI.pixel(33)
-    UI.textCentered("Confirm", f, it.x + 56, it.y + 2, it.w - 56, 38, UI.colors.white)
-    UI.textCentered("Cancel", f, it.x + 56, it.y + 40, it.w - 56, 38, UI.colors.white)
+    UI.textCentered("Confirm", f, it.x + 56, cy + 2, it.w - 56, 38, UI.colors.white)
+    UI.textCentered("Cancel", f, it.x + 56, cy + 40, it.w - 56, 38, UI.colors.white)
   elseif it.icon then
-    drawIcon(it.icon, it.x + it.w / 2, it.y + 25)
-    UI.textCentered(it.label, UI.pixel(33), it.x, it.y + 40, it.w, 40, UI.colors.white)
+    drawIcon(it.icon, it.x + it.w / 2, cy + 25)
+    UI.textCentered(it.label, UI.pixel(33), it.x, cy + 40, it.w, 40, UI.colors.white)
   else
     local font = it.font or UI.pixel(22)
     UI.textCentered(it.label, font, it.x, it.y, it.w, it.h, UI.colors.white)
@@ -862,11 +1112,11 @@ local function gameLayout(tab, items)
       end }
     if M.menuOpen == g.id then
       for k, entry in ipairs(MENU) do
-        local disabled = g.spinoff and entry.key ~= "art"
+        local disabled = g.soon and entry.key ~= "art"
         items[#items + 1] = { id = "dd_" .. g.id .. "_" .. k, kind = "dd", game = g, label = entry.label,
           x = x + 4, y = menuY + 62 + 6 + (k - 1) * 66, w = cardW - 8, h = 58, disabled = disabled,
           onPress = function()
-            if disabled then App.toast("Not available for spin-offs yet.") return end
+            if disabled then App.toast("Not available until Gen1 Recomp can run this game.") return end
             M.menuOpen = nil
             M.focus = "menu_" .. g.id
             entry.run(g)
@@ -876,15 +1126,153 @@ local function gameLayout(tab, items)
   end
 end
 
+-- The phone layout's games, one to three on screen and the rest waiting off
+-- to either side. Every game keeps its items so the D-pad can walk to them.
+local function gameLayoutMobile(tab, items)
+  local games = tab.games
+  local n = #games
+  local car = carOf(tab)
+  local vis = UI.portrait and 1 or math.min(3, n)
+  local upright = UI.portrait
+  local gap = 32   -- also keeps the next game's edge from peeking in upright
+  local cardW = math.floor((L.vw - gap * (vis - 1)) / vis)
+  local dotsH = 48
+  local menuH = upright and 112 or 76
+  local lineH = upright and 46 or 33
+  local infoH = lineH * 3 + 10
+  local avail = L.y1 - L.y0 - dotsH
+  local cardH = math.min(avail - infoH - menuH - 16, math.floor(cardW * 1.25))
+  local top = L.y0 + math.floor((avail - (cardH + infoH + menuH + 16)) * (upright and 0.35 or 0.5))
+  local menuY = top + cardH + infoH + 8
+
+  car.vis, car.count = vis, n
+  car.step = cardW + gap
+  car.max = math.max(0, n - vis)
+  if not car.dragging then
+    car.target = clamp(math.floor(car.target + 0.5), 0, car.max)
+    car.pos = clamp(car.pos, 0, car.max)
+  end
+  local first = math.floor(car.target + 0.5)
+
+  local clip = { L.x0 - 12, L.y0 - 10, L.vw + 24, L.y1 - L.y0 + 10 }
+  local ddH = upright and 100 or 64
+  local ddTotal = #MENU * (ddH + 8)
+  local opensUp = menuY + menuH + 6 + ddTotal > L.y1
+  local fontBig, fontSmall = upright and UI.sans(40) or UI.sans(27), upright and UI.sans(32) or UI.sans(22)
+
+  for i, g in ipairs(games) do
+    local x = math.floor(L.x0 + (i - 1 - car.pos) * car.step)
+    local away = i - 1 < first or i - 1 > first + vis - 1
+    items[#items + 1] = { id = "card_" .. g.id, kind = "card", game = g, stripHidden = away, clip = clip,
+      x = x, y = top, w = cardW, h = cardH, lineH = lineH, fontBig = fontBig, fontSmall = fontSmall,
+      onPress = function() launchGame(g) end }
+    items[#items + 1] = { id = "menu_" .. g.id, kind = "menu", game = g, label = "Menu", stripHidden = away,
+      clip = clip, x = x, y = menuY, w = cardW, h = menuH,
+      onPress = function()
+        if M.menuOpen == g.id then
+          M.menuOpen = nil
+        else
+          M.menuOpen = g.id
+          -- start on the entry nearest the button
+          App.setFocus("dd_" .. g.id .. "_" .. (opensUp and #MENU or 1))
+        end
+      end }
+    if M.menuOpen == g.id then
+      for k, entry in ipairs(MENU) do
+        local disabled = g.soon and entry.key ~= "art"
+        local ky = (opensUp and menuY - 6 - ddTotal or menuY + menuH + 6) + (k - 1) * (ddH + 8)
+        items[#items + 1] = { id = "dd_" .. g.id .. "_" .. k, kind = "dd", game = g, label = entry.label,
+          x = x + 4, y = ky, w = cardW - 8, h = ddH, disabled = disabled, clip = clip,
+          font = upright and UI.pixel(45) or UI.pixel(33),
+          onPress = function()
+            if disabled then App.toast("Not available until Gen1 Recomp can run this game.") return end
+            M.menuOpen = nil
+            M.focus = "menu_" .. g.id
+            entry.run(g)
+          end }
+      end
+    end
+  end
+
+  if n > vis then
+    local function arrow(dir, x, on)
+      items[#items + 1] = { id = "chev_car" .. (dir < 0 and "_l" or "_r"), kind = "chev", dir = dir,
+        navSkip = true, active = on, big = true, x = x, y = top, w = L.chev, h = cardH,
+        onPress = function() if on then M.stepCarousel(dir) end end }
+    end
+    arrow(-1, L.margin, first > 0)
+    arrow(1, UI.W - L.margin - L.chev, first < car.max)
+  end
+  L.dots = { n = n, first = first, vis = vis, y = L.y1 - dotsH }
+end
+
+-- A scroll arrow: bright and pulsing when there's more that way, faint when not.
+local function drawArrow(it)
+  local cx, cy = it.x + it.w / 2, it.y + it.h / 2
+  local s = 20
+  local alpha = it.active and 0.72 + 0.28 * math.sin(love.timer.getTime() * 3.5) or 0.2
+  UI.setColor(UI.colors.panel2, it.active and 0.95 or 0.35)
+  love.graphics.rectangle("fill", it.x, it.y, it.w, it.h, 12, 12)
+  love.graphics.setLineWidth(3)
+  UI.setColor(UI.colors.tabBorder, alpha)
+  love.graphics.rectangle("line", it.x, it.y, it.w, it.h, 12, 12)
+  love.graphics.polygon("fill", cx + it.dir * s, cy, cx - it.dir * s * 0.7, cy - s * 1.15, cx - it.dir * s * 0.7, cy + s * 1.15)
+  love.graphics.setLineWidth(1)
+end
+
+-- Buttons fade out at the edge of a strip when more are hiding past it.
+local function drawStripFades(st)
+  if not st.scrollable then return end
+  local function fade(edge, dir)
+    for i = 0, 9 do
+      love.graphics.setColor(0, 0, 0, 0.9 * (1 - i / 10))
+      love.graphics.rectangle("fill", edge + dir * i * 5 - (dir < 0 and 5 or 0), st.y - 8, 5, st.h + 16)
+    end
+  end
+  if st.scroll > 1 then fade(st.ax, 1) end
+  if st.scroll < st.max - 1 then fade(st.ax + st.aw, -1) end
+end
+
+-- Under the games: a dot for each, the ones showing lit, and "2 / 6".
+local function drawDots()
+  local d = L.dots
+  if not d or d.n < 2 then return end
+  local r, step = 9, 34
+  local label = d.vis > 1 and ("%d-%d / %d"):format(d.first + 1, d.first + d.vis, d.n)
+    or ("%d / %d"):format(d.first + 1, d.n)
+  local font = UI.sans(26)
+  local labelW = font:getWidth(label)
+  local total = (d.n - 1) * step + r * 2 + 28 + labelW
+  local x = (UI.W - total) / 2 + r
+  local cy = d.y + 26
+  for i = 1, d.n do
+    local on = i - 1 >= d.first and i - 1 < d.first + d.vis
+    UI.setColor(on and UI.colors.tabBorder or UI.colors.panelEdge)
+    love.graphics.circle("fill", x + (i - 1) * step, cy, on and r or r - 3)
+  end
+  love.graphics.setFont(font)
+  UI.setColor(UI.colors.white)
+  love.graphics.print(label, math.floor(x + (d.n - 1) * step + r + 28 - r), math.floor(cy - font:getHeight() / 2))
+end
+
 local function drawCard(it, focused)
   local g = it.game
   UI.setColor(UI.colors.bg)
   love.graphics.rectangle("fill", it.x, it.y, it.w, it.h, 12, 12)
   local img = images[g.id]
   if img then
-    love.graphics.setScissor(it.x, it.y, it.w, it.h)
+    if it.clip then
+      love.graphics.setScissor(it.clip[1], it.clip[2], it.clip[3], it.clip[4])
+      love.graphics.intersectScissor(it.x, it.y, it.w, it.h)
+    else
+      love.graphics.setScissor(it.x, it.y, it.w, it.h)
+    end
     UI.imageContain(img, it.x + 6, it.y + 6, it.w - 12, it.h - 12)
-    love.graphics.setScissor()
+    if it.clip then
+      love.graphics.setScissor(it.clip[1], it.clip[2], it.clip[3], it.clip[4])
+    else
+      love.graphics.setScissor()
+    end
   else
     UI.textCentered(g.name, UI.pixel(44), it.x, it.y, it.w, it.h, UI.colors.white)
   end
@@ -895,13 +1283,14 @@ local function drawCard(it, focused)
   if focused then UI.focusRing(it, 8) end
   -- the cart and save this card will start, up to three lines
   local info = saveInfo[g.id]
-  if info and not g.spinoff then
+  local lineH, big, small = it.lineH or 33, it.fontBig or UI.sans(27), it.fontSmall or UI.sans(22)
+  if info and not g.soon then
     for i, line in ipairs(info.lines) do
-      local font = i == #info.lines and #info.lines > 1 and UI.sans(22) or UI.sans(27)
-      UI.textCentered(line[1], font, it.x - 8, it.y + it.h + 6 + (i - 1) * 33, it.w + 16, 33, line[2])
+      local font = i == #info.lines and #info.lines > 1 and small or big
+      UI.textCentered(line[1], font, it.x - 8, it.y + it.h + 6 + (i - 1) * lineH, it.w + 16, lineH, line[2])
     end
-  elseif g.spinoff then
-    UI.textCentered(g.name, UI.sans(27), it.x - 8, it.y + it.h + 6, it.w + 16, 33, UI.colors.white)
+  elseif g.soon then
+    UI.textCentered(g.name, big, it.x - 8, it.y + it.h + 6, it.w + 16, lineH, UI.colors.white)
   end
 end
 
@@ -923,7 +1312,7 @@ local function drawDropItem(it, focused)
   love.graphics.setLineWidth(4)
   UI.setColor(UI.colors.red, a)
   love.graphics.rectangle("line", it.x, it.y, it.w, it.h, 6, 6)
-  UI.textCentered(it.label, UI.pixel(33), it.x, it.y, it.w, it.h, { 0, 0, 0, a })
+  UI.textCentered(it.label, it.font or UI.pixel(33), it.x, it.y, it.w, it.h, { 0, 0, 0, a })
   if focused then UI.focusRing(it, 4) end
 end
 
@@ -1275,6 +1664,9 @@ openModDetails = function(m)
 end
 
 local function modsLayout(items)
+  if UI.mobile then
+    MOD_X, MOD_W, MOD_Y, MOD_H = L.margin, UI.W - L.margin * 2, L.y0, L.y1 - L.y0
+  end
   local px, py = MOD_X + 20, MOD_Y + 16
   items[#items + 1] = { id = "m_installed", label = "Installed", x = px, y = py, w = 240, h = 56,
     fill = UI.colors.white, edge = UI.colors.panelEdge, font = UI.sans(24), onPress = function() end }
@@ -1333,28 +1725,51 @@ local function modsLayout(items)
         end }))
     end },
   }
-  local tx = MOD_X + MOD_W - 20
-  for i = #tools, 1, -1 do
-    local t = tools[i]
-    local w = UI.sans(24):getWidth(t[2]) + 40
-    tx = tx - w
-    local light = t[3] == UI.colors.panel2 or t[3] == UI.colors.blue
-    items[#items + 1] = { id = t[1], label = t[2], x = tx, y = py + 70, w = w, h = 56,
-      fill = t[3], edge = UI.colors.panelEdge, font = UI.sans(24), onPress = t[4],
-      textColor = light and UI.colors.white or nil }
-    tx = tx - 12
+  local right = MOD_X + MOD_W - 20
+  local chipY = py + 150
+  if UI.mobile then
+    -- left to right, wrapping when the screen is held upright
+    local tx, ty = px, py + 70
+    for _, t in ipairs(tools) do
+      local w = UI.sans(24):getWidth(t[2]) + 40
+      if tx + w > right then tx, ty = px, ty + 68 end
+      local light = t[3] == UI.colors.panel2 or t[3] == UI.colors.blue
+      items[#items + 1] = { id = t[1], label = t[2], x = tx, y = ty, w = w, h = 56,
+        fill = t[3], edge = UI.colors.panelEdge, font = UI.sans(24), onPress = t[4],
+        textColor = light and UI.colors.white or nil }
+      tx = tx + w + 12
+    end
+    chipY = ty + 80
+  else
+    local tx = right
+    for i = #tools, 1, -1 do
+      local t = tools[i]
+      local w = UI.sans(24):getWidth(t[2]) + 40
+      tx = tx - w
+      local light = t[3] == UI.colors.panel2 or t[3] == UI.colors.blue
+      items[#items + 1] = { id = t[1], label = t[2], x = tx, y = py + 70, w = w, h = 56,
+        fill = t[3], edge = UI.colors.panelEdge, font = UI.sans(24), onPress = t[4],
+        textColor = light and UI.colors.white or nil }
+      tx = tx - 12
+    end
   end
+  M.showForY = chipY + 10
   local cx = px + 140
   local chips = { { "all", "All games" } }
   for _, c in ipairs(Catalog.modGames) do chips[#chips + 1] = c end
   for _, c in ipairs(chips) do
     local w = UI.sans(20):getWidth(c[2]) + 28
-    items[#items + 1] = { id = "chip_" .. c[1], label = c[2], x = cx, y = py + 150, w = w, h = 46,
+    if UI.mobile and cx + w > right then cx, chipY = px, chipY + 54 end
+    items[#items + 1] = { id = "chip_" .. c[1], label = c[2], x = cx, y = chipY, w = w, h = 46,
       fill = M.modFilter == c[1] and UI.colors.white or UI.colors.panel2,
       edge = UI.colors.panelEdge, font = UI.sans(20), chip = true,
       textColor = M.modFilter ~= c[1] and UI.colors.white or nil,
       onPress = function() M.modFilter = c[1]; M.modScroll = 0 end }
     cx = cx + w + 8
+  end
+  if UI.mobile then
+    LIST_Y = chipY + 60
+    LIST_H = MOD_Y + MOD_H - LIST_Y - 16
   end
   local shown = modsShown()
   local clip = { MOD_X + 10, LIST_Y, MOD_W - 20, LIST_H }
@@ -1387,8 +1802,10 @@ local function drawModsPanel(items, focusId)
   UI.panel(MOD_X, MOD_Y, MOD_W, MOD_H)
   -- Sits on the top row now: the tool buttons below grew (Update all,
   -- Check for updates) and reach this far left.
-  UI.textClip("Or drop a mod .zip onto the window.", UI.sans(22), MOD_X + 750, MOD_Y + 32, 520, UI.colors.dim)
-  UI.textClip("Show for:", UI.sans(22), MOD_X + 20, MOD_Y + 176, 140, UI.colors.dim)
+  if not UI.mobile then   -- a phone has no window to drop files on
+    UI.textClip("Or drop a mod .zip onto the window.", UI.sans(22), MOD_X + 750, MOD_Y + 32, 520, UI.colors.dim)
+  end
+  UI.textClip("Show for:", UI.sans(22), MOD_X + 20, M.showForY or (MOD_Y + 176), 140, UI.colors.dim)
   local profile = modOpts.activeProfile
   UI.textClip("Profile: " .. (type(profile) == "string" and profile or "none"), UI.sans(20),
     MOD_X + MOD_W - 320, MOD_Y + 30, 300, UI.colors.dim)
@@ -1447,9 +1864,37 @@ end
 -- Screen interface
 ---------------------------------------------------------------------------
 function M:build()
+  if UI.mobile then
+    measure()
+    local items, row = {}, {}
+    -- upright: two and a half tabs show, the half hinting at the rest
+    local tabW = UI.portrait and math.floor((L.vw - 32) / 2.5) or 340
+    for i, tab in ipairs(Catalog.tabs) do
+      local it = { id = "tab" .. i, kind = "tab", tabIndex = i, label = tab.label, w = tabW,
+        onPress = function()
+          if tab.id == "launch" then
+            if needFolder() then return end
+            local ok, err = R.launch(nil)
+            if ok then App.toast("Starting Gen1 Recomp...") else App.message("Couldn't start Gen1 Recomp", tostring(err)) end
+          else
+            M.activeTab = i
+            M.menuOpen = nil
+          end
+        end }
+      items[#items + 1] = it
+      row[#row + 1] = it
+    end
+    layoutStrip("tabs", row, L.topY, L.topH, 16, items)
+    local tab = Catalog.tabs[M.activeTab]
+    L.dots = nil
+    if tab.games then gameLayoutMobile(tab, items)
+    elseif tab.id == "mods" then modsLayout(items) end
+    bottomBar(items)
+    return items
+  end
   local items = {}
-  local tabW = 340
-  local tabGap = math.floor((UI.W - 40 - tabW * 5) / 4)
+  local tabGap = 16
+  local tabW = math.floor((UI.W - 40 - tabGap * (#Catalog.tabs - 1)) / #Catalog.tabs)
   for i, tab in ipairs(Catalog.tabs) do
     items[#items + 1] = { id = "tab" .. i, kind = "tab", tabIndex = i, label = tab.label,
       x = 20 + (i - 1) * (tabW + tabGap), y = 66, w = tabW, h = 72,
@@ -1476,6 +1921,11 @@ end
 function M:defaultFocus() return "tab" .. M.activeTab end
 
 function M:onFocus(item, source)
+  -- a finger picks what it can already see: don't slide it out from under it
+  if source == "mouse" then M.seenFocus = item.id end
+  if item.game and (item.kind == "card" or item.kind == "menu") then
+    lastGame[Catalog.tabs[M.activeTab].id] = item.game.id
+  end
   if source ~= "mouse" and item.kind == "tab" and Catalog.tabs[item.tabIndex].id ~= "launch" then
     if M.activeTab ~= item.tabIndex then M.menuOpen = nil end
     M.activeTab = item.tabIndex
@@ -1524,7 +1974,81 @@ local function navModList(items, cur, dy)
   return true
 end
 
+-- Phone layout, Up / Down: tabs, then the game, its Menu (and drop-down), then
+-- the bottom bar. These steps are spelled out because most of the items in a
+-- row are scrolled off screen, where "nearest on screen" would go wrong.
+-- Returns nil to leave the move to the normal search (the Mods tab's buttons).
+local function navUpDown(items, cur, dy)
+  local tab = Catalog.tabs[M.activeTab]
+  local function go(id)
+    local it = id and UI.findItem(items, id)
+    if not it then return true end
+    M.focus = it.id
+    M:onFocus(it, "keys")
+    return true
+  end
+  local function gameInView()
+    local car = carOf(tab)
+    local first = math.floor(car.target + 0.5) + 1
+    local keep = lastGame[tab.id]
+    for i = first, math.min(first + car.vis - 1, #tab.games) do
+      if tab.games[i].id == keep then return keep end
+    end
+    return tab.games[first].id
+  end
+  local function intoBottom()
+    if M.lastBottom and UI.findItem(items, M.lastBottom) then return go(M.lastBottom) end
+    for _, it in ipairs(items) do
+      if rowOf(it) == "bottom" and not it.stripHidden then return go(it.id) end
+    end
+    return true
+  end
+  if cur.kind == "tab" then
+    if dy < 0 then return true end
+    if tab.games then return go("card_" .. gameInView()) end
+    return nil
+  end
+  if rowOf(cur) == "bottom" then
+    if dy > 0 then return true end
+    M.lastBottom = cur.id
+    if tab.games then return go("menu_" .. gameInView()) end
+    return nil
+  end
+  if cur.kind == "card" then
+    if dy < 0 then return go("tab" .. M.activeTab) end
+    return go("menu_" .. cur.game.id)
+  end
+  if cur.kind == "menu" or cur.kind == "dd" then
+    -- the Menu button and its open list, top to bottom on screen
+    local column = {}
+    for _, it in ipairs(items) do
+      if it.game == cur.game and (it.kind == "menu" or it.kind == "dd") then column[#column + 1] = it end
+    end
+    table.sort(column, function(a, b) return a.y < b.y end)
+    local at
+    for i, it in ipairs(column) do if it == cur then at = i end end
+    local nextIt = column[at + dy]
+    if nextIt then return go(nextIt.id) end
+    if cur.kind == "dd" then return true end    -- top of a list that opened upward
+    if dy < 0 then return go("card_" .. cur.game.id) end
+    return intoBottom()
+  end
+  return nil
+end
+
 function M:nav(dx, dy)
+  if UI.mobile then
+    local items = M:build()
+    local cur = UI.findItem(items, M.focus)
+    if cur and not cur.modRow then
+      if dy ~= 0 then
+        local done = navUpDown(items, cur, dy)
+        if done ~= nil then return done end
+      elseif cur.kind == "dd" then
+        return true
+      end
+    end
+  end
   if dx == 0 then
     local items = M:build()
     local cur = UI.findItem(items, M.focus)
@@ -1576,7 +2100,12 @@ function M:draw(items, focusId)
   UI.setColor(UI.colors.bg)
   love.graphics.rectangle("fill", 0, 0, UI.W, UI.H)
   local onLaunch = focusId == "tab" .. #Catalog.tabs
+  local function clipTo(it)
+    if it.clip then love.graphics.setScissor(it.clip[1], it.clip[2], it.clip[3], it.clip[4])
+    else love.graphics.setScissor() end
+  end
   for _, it in ipairs(items) do
+    if UI.mobile and (it.kind == "card" or it.kind == "tab") then clipTo(it) end
     if it.kind == "tab" then
       local lit = onLaunch and it.tabIndex == #Catalog.tabs or (not onLaunch and it.tabIndex == M.activeTab)
       love.graphics.setLineWidth(4)
@@ -1590,6 +2119,11 @@ function M:draw(items, focusId)
       drawCard(it, it.id == focusId)
     end
   end
+  if UI.mobile then
+    love.graphics.setScissor()
+    drawStripFades(strips.tabs)
+    drawDots()
+  end
   if Catalog.tabs[M.activeTab].id == "mods" then
     drawModsPanel(items, focusId)
     for _, it in ipairs(items) do
@@ -1597,6 +2131,7 @@ function M:draw(items, focusId)
     end
   end
   for _, it in ipairs(items) do
+    if UI.mobile and it.kind == "menu" then clipTo(it) end
     if it.kind == "menu" then drawMenuButton(it, it.id == focusId) end
     if it.kind == "fsicon" then
       -- four arrows pointing out (go fullscreen) or in (go windowed)
@@ -1617,17 +2152,26 @@ function M:draw(items, focusId)
     end
   end
   for _, it in ipairs(items) do
+    if UI.mobile and it.kind == "dd" then clipTo(it) end
     if it.kind == "dd" then drawDropItem(it, it.id == focusId) end
   end
   for _, it in ipairs(items) do
     if it.id:match("^bb_") then
+      if UI.mobile then clipTo(it) end
       if it.kind == "plain" or it.kind == "swap" then drawPlain(it, it.id == focusId)
       else UI.button(it, it.id == focusId) end
     end
   end
+  if UI.mobile then
+    love.graphics.setScissor()
+    drawStripFades(strips.bottom)
+    for _, it in ipairs(items) do
+      if it.kind == "chev" then drawArrow(it) end
+    end
+  end
   if not R.root then
     UI.textCentered("Gen1 Recomp folder not set yet - press any game's Menu or a card to pick it.",
-      UI.sans(22), 0, 950, UI.W, 28, UI.colors.warn)
+      UI.sans(22), 0, UI.mobile and L.y1 + 2 or 950, UI.W, 28, UI.colors.warn)
   end
 end
 

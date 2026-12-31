@@ -540,7 +540,18 @@ function O.frontendUpdate(rel, opts)
     self.scroll = math.max(0, math.min(maxS, self.scroll))
   end
 
+  -- phones: centred on whichever way up the screen is right now
+  local function place()
+    if not UI.mobile then return end
+    X, Y = math.floor((UI.W - W) / 2), math.floor((UI.H - H) / 2)
+    BUTTON_Y = Y + H - 104
+    textTop = Y + 26
+    bodyTop = textTop + #heading * HEAD_LH + 20
+    bodyBottom = BUTTON_Y - 18
+  end
+
   function self:build()
+    place()
     local bw, bh = 268, 82
     return {
       { id = "fu_cancel", label = "CANCEL", x = X + 25, y = BUTTON_Y, w = bw, h = bh,

@@ -38,11 +38,28 @@ R.GAMES = {
   ruby      = { id = "ruby",      name = "Ruby",      gen = 3, suffix = "_ruby" },
   sapphire  = { id = "sapphire",  name = "Sapphire",  gen = 3, suffix = "_sapphire" },
   emerald   = { id = "emerald",   name = "Emerald",   gen = 3, suffix = "_emerald" },
+  heartgold  = { id = "heartgold",  name = "HeartGold",  gen = 4, suffix = "_heartgold" },
+  soulsilver = { id = "soulsilver", name = "SoulSilver", gen = 4, suffix = "_soulsilver" },
+  black      = { id = "black",      name = "Black",      gen = 5, suffix = "_black" },
+  white      = { id = "white",      name = "White",      gen = 5, suffix = "_white" },
 }
+-- The games the Mods tab covers (Gen 4 and 5 aren't in it yet).
 R.ORDER = { "red", "blue", "yellow", "gold", "silver", "crystal",
   "firered", "leafgreen", "ruby", "sapphire", "emerald" }
 
 R.dir, R.root, R.exe, R.saveDir = nil, nil, nil, nil
+R.ANDROID_APP = "android:gen1recomp"
+
+-- Android: start Recomp through its launch link (gen1recomp++://launch).
+local function androidLaunch(params)
+  local q = {}
+  for _, kv in ipairs(params or {}) do
+    if kv[2] ~= nil then q[#q + 1] = kv[1] .. "=" .. tostring(kv[2]) end
+  end
+  local url = "gen1recomp++://launch" .. (#q > 0 and ("?" .. table.concat(q, "&")) or "")
+  if love.system.openURL(url) then return true end
+  return false, "Android couldn't open Gen1 Recomp. Is the app installed?"
+end
 
 ---------------------------------------------------------------------------
 -- Finding the install
@@ -50,6 +67,15 @@ R.dir, R.root, R.exe, R.saveDir = nil, nil, nil, nil
 -- The Gen1 Recomp program inside a folder, or nil.
 function R.findExe(dir)
   if not (dir and FS.isDir(dir)) then return nil end
+  -- Android: Recomp is an installed app, started through its launch link.
+  -- The folder counts once Recomp keeps its files there (Storage Folder).
+  if FS.android then
+    if FS.isFile(FS.join(dir, "portable.txt")) or FS.isFile(FS.join(dir, "options.lua"))
+        or FS.isDir(FS.join(dir, "saves")) then
+      return R.ANDROID_APP
+    end
+    return nil
+  end
   local items = FS.list(dir)
   if FS.windows then
     for _, it in ipairs(items) do
@@ -93,7 +119,8 @@ function R.setup(dir)
   R.exe = R.findExe(dir)
   local saveDirs = FS.loveSaveDirs(R.IDENTITY)
   R.saveDir = firstExisting(saveDirs, "options.lua")
-  if FS.isFile(FS.join(dir, "portable.txt")) then
+  if FS.android then R.saveDir = dir end
+  if FS.android or FS.isFile(FS.join(dir, "portable.txt")) then
     R.root = dir
     R.portable = true
   else
@@ -238,6 +265,20 @@ function R.gen3Counts(save, gameId)
   return dex, badges
 end
 
+-- Gen 4 and 5 saves keep the name, badges and Pokedex at the top level, counted
+-- the way Recomp's own save list does it (src/core/SaveData.lua dsSummary).
+function R.dsCounts(save)
+  local dex, badges = countTrue(save.caught), 0
+  if type(save.badgeSet) == "table" then
+    for id = 0, 15 do if save.badgeSet[tostring(id)] == true then badges = badges + 1 end end
+  elseif type(save.badges) == "table" then
+    for id = 1, 8 do if save.badges[id] == true then badges = badges + 1 end end
+  elseif (tonumber(save.badges) or 0) > 0 then
+    badges = 1   -- early HeartGold saves only counted the first badge
+  end
+  return dex, badges
+end
+
 -- Name, badges, play time and Pokedex count, like Recomp's save list.
 function R.summarize(save, gen, gameId)
   if type(save) ~= "table" then return nil end
@@ -252,8 +293,10 @@ function R.summarize(save, gen, gameId)
   elseif gen == 2 then
     dex = countTrue(save.pokedex and save.pokedex.caught)
     badges = countTrue(p.badges) + countTrue(p.kantoBadges)
-  else
+  elseif gen == 3 then
     dex, badges = R.gen3Counts(save, gameId)
+  else
+    dex, badges = R.dsCounts(save)
   end
   local pt = save.playTime or save.playtime or p.playtime
   local secs
@@ -578,13 +621,20 @@ end
 -- Companion mod (bundled in the frontend): lets a game started from the
 -- frontend close Gen1 Recomp when its window is closed, instead of
 -- reopening Recomp's launcher.
+--
+-- DS games (Gen 4 and 5) only load mods that name them, and older Recomps
+-- refuse a manifest naming games they don't know, so manifest_ds.json goes in
+-- only when a DS game is about to start. Android only: on a computer Recomp
+-- already closes with a game started by --game.
 ---------------------------------------------------------------------------
 local COMPANION = "g1r_frontend_companion"
 
-function R.installCompanion()
+function R.installCompanion(gameId)
   if not R.root then return false end
   local dir = R.path("mods/" .. COMPANION)
-  local want = love.filesystem.read("companion/manifest.json")
+  local g = R.GAMES[gameId]
+  local ds = FS.android and g ~= nil and g.gen > 3
+  local want = love.filesystem.read(ds and "companion/manifest_ds.json" or "companion/manifest.json")
   if not want then return false end
   if FS.read(FS.join(dir, "manifest.json")) == want then return true end
   if not FS.mkdirp(dir) then return false end
@@ -603,7 +653,12 @@ end
 ---------------------------------------------------------------------------
 function R.launch(gameId, cartId)
   if not R.exe then return false, "Gen1 Recomp's program wasn't found in " .. tostring(R.dir) end
-  if gameId then markSession() end
+  -- (re)install the companion right before a game starts, so it is there
+  -- even if the start-up install couldn't write yet (permission, new folder)
+  if gameId then pcall(R.installCompanion, gameId) markSession() end
+  if R.exe == R.ANDROID_APP then
+    return androidLaunch({ { "game", gameId }, { "cart", cartId } })
+  end
   local args = {}
   if gameId then args[#args + 1] = "--game=" .. gameId end
   if cartId then args[#args + 1] = "--cart=" .. cartId end
@@ -617,6 +672,9 @@ function R.editSave(gameId, cartId, slotId)
   local key = cartId and ("cart_" .. cartId) or gameId
   local path = R.path("saves/" .. key .. "/" .. slotId .. ".lua")
   if not FS.isFile(path) then return false, "That save's file wasn't found:\n" .. path end
+  if R.exe == R.ANDROID_APP then
+    return false, "The save editor can't be opened from here on Android. Open the game in Gen1 Recomp instead."
+  end
   if FS.windows then path = FS.winPath(path) end
   return FS.launch(R.exe, { "--editor", "--save", path }, R.dir, { POKEPORT_VERSION = gameId })
 end
@@ -625,6 +683,7 @@ end
 -- "mods", "importers"). Recomp reads this hand-off file once at start-up.
 function R.openLauncherTab(tab)
   if not R.exe then return false, "Gen1 Recomp's program wasn't found" end
+  if R.exe == R.ANDROID_APP then return androidLaunch({}) end
   if R.saveDir and FS.mkdirp(R.saveDir) then
     FS.write(FS.join(R.saveDir, "relaunch_to_launcher.txt"), S.encode({ tab = tab }))
   end
@@ -644,6 +703,9 @@ end
 -- Open Recomp's own launcher on a game's tab (for things only it can do).
 function R.openLauncherOn(gameId)
   if not R.exe then return false, "Gen1 Recomp's program wasn't found" end
+  if R.exe == R.ANDROID_APP then
+    return androidLaunch({ { "game", gameId }, { "launcher", 1 } })
+  end
   return FS.launch(R.exe, { "--game=" .. gameId, "--launcher" }, R.dir)
 end
 

@@ -1,4 +1,4 @@
-G1R FRONTEND - 1.04.0
+G1R FRONTEND - 1.09.0
 
 WHAT YOU NEED
   LOVE 11.5 (the same engine Gen1 Recomp uses): https://love2d.org
@@ -34,6 +34,14 @@ CONTROLS
   F11 or the arrows icon (top right) switches fullscreen / window
   Drop a picture on a game to use it as its art, a .sav on a game to import
   it, or a mod .zip anywhere to install it.  F5 re-reads everything.
+
+ON ANDROID
+  The screen follows the device when Auto-rotate is on. Held upright it shows
+  one game at a time, held sideways up to three.
+  Touch     swipe left/right over the games, or along the top and bottom menus;
+            the arrows do the same. Tap a game to start it.
+  Gamepad   same as above: the D-pad or stick moves along each row and scrolls
+            it, Up/Down moves between tabs, game, Menu and the bottom bar.
 
 WHAT RUNS WHERE
   Import, Export, Duplicate, Delete and ID Sync use Gen1 Recomp's own code,

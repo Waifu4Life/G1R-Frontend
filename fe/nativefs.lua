@@ -15,6 +15,10 @@ local bit = require("bit")
 
 local M = {}
 M.windows = ffi.os == "Windows"
+-- Android (LOVE for Android): no programs to start and no file manager to
+-- open; the phone's own storage is the place to browse.
+M.android = love and love.system and love.system.getOS() == "Android" or false
+M.ANDROID_HOME = "/storage/emulated/0"
 
 local C = ffi.C
 local shell32
@@ -186,6 +190,9 @@ end
 -- Show a folder in Explorer / the Linux file manager.
 function M.openFolder(path)
   path = M.norm(path)
+  if M.android then
+    return false, "Opening folders isn't available on Android. Use My Files: " .. tostring(path)
+  end
   if M.windows then
     if not shell32 then return false, "shell32 unavailable" end
     local r = shell32.ShellExecuteA(nil, "open", winPath(path), nil, nil, 1)
@@ -251,6 +258,7 @@ function M.list(dir, showHidden)
 end
 
 function M.home()
+  if M.android then return M.ANDROID_HOME end
   if M.windows then
     return M.norm(os.getenv("USERPROFILE") or "C:/")
   end
@@ -260,6 +268,10 @@ end
 -- Starting points for the file browser: drives on Windows, / and home on Linux.
 function M.roots()
   local out = {}
+  if M.android then
+    out[1] = M.ANDROID_HOME
+    return out
+  end
   if M.windows then
     local mask = C.GetLogicalDrives()
     for i = 0, 25 do

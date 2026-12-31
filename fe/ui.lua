@@ -37,6 +37,31 @@ end
 
 UI.W, UI.H = 1920, 1080
 
+-- Phones and tablets: the canvas takes the shape of the screen, so it follows
+-- the device as it rotates. The short side stays big enough for every pop-up
+-- (the widest is 1200). Elsewhere the canvas stays 1920x1080 and this is unused.
+do
+  local os = love.system.getOS()
+  UI.mobile = FE_FORCE_MOBILE == true or os == "Android" or os == "iOS"
+end
+UI.portrait = false
+
+-- Returns true when the canvas changed shape.
+function UI.fit(w, h)
+  if not UI.mobile or w <= 0 or h <= 0 then return false end
+  local W, H
+  local portrait = h >= w
+  if portrait then
+    W, H = 1240, math.floor(1240 * h / w + 0.5)
+  else
+    W, H = math.floor(1080 * w / h + 0.5), 1080
+    if W < 1240 then W, H = 1240, math.floor(1240 * h / w + 0.5) end
+  end
+  if W == UI.W and H == UI.H and portrait == UI.portrait then return false end
+  UI.W, UI.H, UI.portrait = W, H, portrait
+  return true
+end
+
 UI.colors = {
   bg        = { 0, 0, 0 },
   white     = { 1, 1, 1 },
@@ -203,8 +228,12 @@ function UI.findItem(items, id)
   return nil
 end
 
+-- navSkip: can be tapped (the scroll arrows) but D-pad focus never lands on it.
+-- stripHidden: scrolled out of view; focus reaches it only along its own row.
 function UI.firstFocusable(items)
-  for _, it in ipairs(items) do if not it.noFocus then return it end end
+  for _, it in ipairs(items) do
+    if not it.noFocus and not it.navSkip and not it.stripHidden then return it end
+  end
   return nil
 end
 
@@ -217,7 +246,7 @@ function UI.moveFocus(items, curId, dx, dy)
   local cx, cy = cur.x + cur.w / 2, cur.y + cur.h / 2
   local best, bestScore
   for _, it in ipairs(items) do
-    if it ~= cur and not it.noFocus then
+    if it ~= cur and not it.noFocus and not it.navSkip and not it.stripHidden then
       local ix, iy = it.x + it.w / 2, it.y + it.h / 2
       local primary, secondary
       if dx ~= 0 then

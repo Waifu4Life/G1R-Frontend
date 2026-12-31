@@ -2,7 +2,7 @@
 --
 -- Controls
 --   Keyboard: arrows move, Enter picks, Esc goes back, Page Up / Page Down
---             step through the five tabs.
+--             step through the tabs.
 --   Gamepad:  D-pad or left stick moves, A picks, B goes back, LB / RB step
 --             through the tabs.
 --   Mouse:    point and click, wheel scrolls, right-click goes back.
@@ -93,6 +93,7 @@ local toast = { text = nil, time = 0 }
 local busyText
 local lastMouse = { x = -1, y = -1 }
 local windowSaveTimer = 0
+local touch = nil   -- the finger being followed (see "Touch screens" below)
 
 ---------------------------------------------------------------------------
 -- Screen stack (main screen at the bottom, pop-ups above it)
@@ -176,6 +177,8 @@ local function restoreWindow()
 end
 
 function App.setFullscreen(full)
+  -- a phone has no window to go back to, and remaking it would reset rotation
+  if UI.mobile then return end
   if full == love.window.getFullscreen() then return end
   if full then
     rememberWindow()
@@ -257,10 +260,11 @@ end
 function love.load()
   love.graphics.setDefaultFilter("linear", "linear")
   love.keyboard.setKeyRepeat(true)
-  canvas = love.graphics.newCanvas(UI.W, UI.H)
+  -- on a phone the canvas is made once the screen's shape is known (computeView)
+  if not UI.mobile then canvas = love.graphics.newCanvas(UI.W, UI.H) end
   Config.load()
   -- open the way it was left: fullscreen, or a window at its old size and place
-  if Config.data.fullscreen == false then
+  if Config.data.fullscreen == false and not UI.mobile then
     restoreWindow()
   else
     pcall(love.window.setFullscreen, true, "desktop")
@@ -287,12 +291,34 @@ function love.load()
   end
 end
 
+-- A canvas for the current shape. Its sharpness is capped so a tall phone
+-- screen can't go over the GPU's texture limit or use much more memory than
+-- the 1920x1080 canvas does on the same phone.
+local function makeMobileCanvas()
+  if canvas then canvas:release() end
+  local dpi = love.graphics.getDPIScale()
+  local limit = love.graphics.getSystemLimits().texturesize
+  dpi = math.min(dpi, limit / math.max(UI.W, UI.H), math.sqrt(20000000 / (UI.W * UI.H)))
+  canvas = love.graphics.newCanvas(UI.W, UI.H, { dpiscale = dpi })
+end
+
 local function computeView()
+  local x, y = 0, 0
   local w, h = love.graphics.getDimensions()
+  if UI.mobile then
+    -- stay clear of camera cut-outs and rounded corners
+    local ok, sx, sy, sw, sh = pcall(love.window.getSafeArea)
+    if ok and sw and sh and sw > 0 and sh > 0 then x, y, w, h = sx, sy, sw, sh end
+    if UI.fit(w, h) or not canvas then
+      makeMobileCanvas()
+      touch = nil      -- a rotation ends whatever the finger was doing
+      Main.layoutChanged()
+    end
+  end
   local s = math.min(w / UI.W, h / UI.H)
   view.scale = s
-  view.ox = math.floor((w - UI.W * s) / 2)
-  view.oy = math.floor((h - UI.H * s) / 2)
+  view.ox = x + math.floor((w - UI.W * s) / 2)
+  view.oy = y + math.floor((h - UI.H * s) / 2)
 end
 
 local function toDesign(x, y)
@@ -412,6 +438,7 @@ function love.update(dt)
   end
   -- held D-pad / stick repeat
   App.pollStick(dt)
+  Main:update(dt)
 end
 
 function love.draw()
@@ -428,11 +455,12 @@ function love.draw()
   end
   if toast.time > 0 and toast.text then
     local font = UI.sans(26)
-    local w = font:getWidth(toast.text) + 60
+    local w = math.min(font:getWidth(toast.text) + 60, UI.W - 40)
     local x = (UI.W - w) / 2
+    local y = UI.H - (UI.mobile and 250 or 170)   -- phones: above the game dots
     love.graphics.setColor(0.1, 0.1, 0.1, 0.92)
-    love.graphics.rectangle("fill", x, UI.H - 170, w, 56, 12, 12)
-    UI.textCentered(toast.text, font, x, UI.H - 170, w, 56, UI.colors.white)
+    love.graphics.rectangle("fill", x, y, w, 56, 12, 12)
+    UI.textCentered(toast.text, font, x, y, w, 56, UI.colors.white)
   end
   if busyText then
     love.graphics.setColor(0, 0, 0, 0.75)
@@ -508,7 +536,7 @@ function love.gamepadpressed(_, button)
 end
 
 function love.gamepadreleased(_, button)
-  if held.src == button then held.dir = nil end
+  if held.src == button then held.dir, held.src = nil, nil end
 end
 
 function App.pollStick(dt)
@@ -524,13 +552,17 @@ function App.pollStick(dt)
     end
   end
   if dir then
-    if held.src ~= "stick" or held.dir[1] ~= dir[1] or held.dir[2] ~= dir[2] then
+    -- held.dir is nil once the stick has been let go (held.src can still
+    -- say "stick"), so check it before reading it
+    local same = held.src == "stick" and held.dir ~= nil
+      and held.dir[1] == dir[1] and held.dir[2] == dir[2]
+    if not same then
       navigate(dir[1], dir[2])
       held.dir, held.timer, held.src = dir, 0.38, "stick"
       return
     end
   elseif held.src == "stick" then
-    held.dir = nil
+    held.dir, held.src = nil, nil
   end
   if held.dir then
     held.timer = held.timer - dt
@@ -544,28 +576,29 @@ end
 ---------------------------------------------------------------------------
 -- Mouse
 ---------------------------------------------------------------------------
-function love.mousemoved(x, y)
-  if busyText then return end
+function love.mousemoved(x, y, _, _, istouch)
+  if busyText or istouch then return end
   if math.abs(x - lastMouse.x) < 2 and math.abs(y - lastMouse.y) < 2 then return end
   lastMouse.x, lastMouse.y = x, y
   local mx, my = toDesign(x, y)
   rebuild()
   local it = UI.hit(items, mx, my)
   local screen = top()
-  if it and it.id ~= screen.focus then
+  if it and not it.navSkip and it.id ~= screen.focus then
     screen.focus = it.id
     if screen.onFocus then screen:onFocus(it, "mouse") end
   end
 end
 
-function love.mousepressed(x, y, button)
-  if busyText then return end
+function love.mousepressed(x, y, button, istouch)
+  -- a finger is handled by love.touch* below; skip its mouse twin
+  if busyText or istouch then return end
   local mx, my = toDesign(x, y)
   if button == 1 then
     rebuild()
     local it = UI.hit(items, mx, my)
     if it then
-      top().focus = it.id
+      if not it.navSkip then top().focus = it.id end
       press(it)
     end
   elseif button == 2 then
@@ -576,6 +609,87 @@ end
 function love.wheelmoved(_, dy)
   local screen = top()
   if screen.wheel then screen:wheel(dy) end
+end
+
+---------------------------------------------------------------------------
+-- Touch screens: tap = click, drag up/down = scroll, and on the phone layout
+-- drag left/right = swipe the games or scroll the top and bottom menus
+---------------------------------------------------------------------------
+local TAP_SLOP, NOTCH = 16, 80   -- in design pixels
+
+function love.touchpressed(id, x, y)
+  if busyText or touch then return end   -- one finger drives
+  local mx, my = toDesign(x, y)
+  local screen = top()
+  touch = { id = id, x = mx, y = my, lastX = mx, lastY = my, moved = false, acc = 0, screen = screen,
+            lastT = love.timer.getTime(), vx = 0 }
+  rebuild()
+  local it = UI.hit(items, mx, my)
+  if it and not it.navSkip and it.id ~= screen.focus then
+    screen.focus = it.id
+    if screen.onFocus then screen:onFocus(it, "mouse") end
+  end
+end
+
+function love.touchmoved(id, x, y)
+  if not touch or touch.id ~= id then return end
+  local mx, my = toDesign(x, y)
+  if not touch.moved and (math.abs(mx - touch.x) > TAP_SLOP
+      or math.abs(my - touch.y) > TAP_SLOP) then
+    touch.moved = true
+  end
+  if not touch.moved then return end
+  -- a sideways drag belongs to whatever it started on (games, top or bottom menu)
+  if touch.drag == nil then
+    local s = top()
+    touch.drag = s == touch.screen and s.dragBegin
+      and s:dragBegin(touch.x, touch.y, mx - touch.x, my - touch.y) or false
+  end
+  if touch.drag then
+    local now = love.timer.getTime()
+    local dx, dt = mx - touch.lastX, now - touch.lastT
+    if dt > 0 then touch.vx = touch.vx * 0.4 + (dx / dt) * 0.6 end
+    touch.lastX, touch.lastT = mx, now
+    touch.screen:dragMove(touch.drag, dx)
+    return
+  end
+  local dy = my - touch.lastY
+  touch.lastY = my
+  local screen = top()
+  if screen ~= touch.screen or not screen.wheel then return end
+  if type(screen.scroll) == "number" then
+    screen.scroll = screen.scroll - dy
+    screen:wheel(0)                 -- clamps
+  elseif screen == Main then
+    screen:wheel(dy / 120)          -- the Mods list scrolls 120 per notch
+  else
+    touch.acc = touch.acc + dy
+    while touch.acc >= NOTCH do screen:wheel(1) touch.acc = touch.acc - NOTCH end
+    while touch.acc <= -NOTCH do screen:wheel(-1) touch.acc = touch.acc + NOTCH end
+  end
+end
+
+function love.touchreleased(id, x, y)
+  if not touch or touch.id ~= id then return end
+  local t = touch
+  touch = nil
+  if t.drag then
+    -- a finger that stopped before lifting isn't a flick
+    local still = love.timer.getTime() - t.lastT > 0.1
+    t.screen:dragEnd(t.drag, still and 0 or t.vx)
+    return
+  end
+  if t.moved or busyText or top() ~= t.screen then return end
+  local mx, my = toDesign(x, y)
+  rebuild()
+  local it = UI.hit(items, mx, my)
+  if it then
+    if not it.navSkip then
+      top().focus = it.id
+      if t.screen.afterTap then t.screen:afterTap() end
+    end
+    press(it)
+  end
 end
 
 ---------------------------------------------------------------------------
@@ -594,7 +708,7 @@ function love.filedropped(file)
     if over and over.game then Main.setCustomArt(over.game, path)
     else App.toast("Drop the picture on a game to use it as its art.") end
   elseif ext == "sav" or ext == "srm" then
-    if over and over.game and not over.game.spinoff then Main.importSave(over.game, path)
+    if over and over.game and not over.game.soon then Main.importSave(over.game, path)
     else App.toast("Drop the save on a game to import it.") end
   end
 end

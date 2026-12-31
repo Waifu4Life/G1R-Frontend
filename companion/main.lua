@@ -14,6 +14,11 @@ return function(mod)
   mod.hooks:wrap("core.quit_to_launcher", function()
     return false
   end, 1000)
+  -- The DS games (Gen 4 and 5) call returnToLauncher without checking for it,
+  -- so removing it would crash them, and mods may not quit the game themselves.
+  -- Their in-game "return to the launcher" therefore still opens Recomp's.
+  local okV, GameVersion = pcall(require, "src.core.GameVersion")
+  if okV and GameVersion.generation and GameVersion.generation() > 3 then return end
   mod.hooks:wrap("core.update", function(nextFn, game, ...)
     if type(game) == "table" and rawget(game, "returnToLauncher") then
       game.returnToLauncher = nil
